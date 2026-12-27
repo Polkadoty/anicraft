@@ -779,7 +779,7 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
         let cutter = Path::rect(r.min.x, r.min.y, r.width(), r.height());
         match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(&cutter), None) {
             Some(rm) if !rm.inside.is_empty() => {
-                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
+                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (here, piece, e.id))).collect();
                 cut = rm.inside.len();
                 let gone: Vec<ElementId> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
                 s.selection.retain(|l, id| l != here || !gone.contains(&id));
@@ -1087,7 +1087,7 @@ fn lasso_layer(s: &mut Session, cutter: &Path, mut picked: Vec<ElementId>, parti
         let parts: Vec<Part> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
         match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(cutter), None) {
             Some(rm) if !rm.inside.is_empty() => {
-                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
+                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (here, piece, e.id))).collect();
                 cut = rm.inside.len();
                 let gone: Vec<ElementId> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
                 s.selection.retain(|l, id| l != here || !gone.contains(&id));
@@ -1144,6 +1144,31 @@ pub(crate) struct RemergeMap {
 /// edit changed them in place). Selected shapes' pieces stay selected.
 pub(crate) fn remerge_in_place(s: &mut Session, ids: &[ElementId]) -> Result<()> {
     remerge_in_place_mapped(s, ids).map(|_| ())
+}
+
+/// Partitions `ids` into touching spatial clusters and calls [`remerge_in_place`] per cluster,
+/// so widely separated edits do not union into a single bounding box that drags untouched raw
+/// shapes in between into `planar::merge`.
+pub(crate) fn remerge_clusters_in_place(s: &mut Session, ids: &[ElementId]) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let items: Vec<(ElementId, Rect)> = s
+        .editable_keyframe()?
+        .elements
+        .iter()
+        .filter(|e| ids.contains(&e.id))
+        .filter_map(|e| mergeable(e).map(|sh| (e.id, reach(sh, &e.transform))))
+        .collect();
+    if items.is_empty() {
+        return Ok(());
+    }
+    let boxes: Vec<Rect> = items.iter().map(|(_, b)| *b).collect();
+    for group in merge::touching_groups(&boxes) {
+        let cluster: Vec<ElementId> = group.into_iter().map(|i| items[i].0).collect();
+        remerge_in_place(s, &cluster)?;
+    }
+    Ok(())
 }
 
 /// [`remerge_in_place`], returning the pieces that came from `ids` when a merge happened (every
