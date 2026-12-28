@@ -975,8 +975,10 @@ fn delete(s: &mut Session, _: &Value) -> Result<Value> {
             .iter()
             .filter(|e| {
                 crate::merge::mergeable(e).is_some_and(|sh| {
-                    let b = crate::merge::reach(sh, &e.transform);
-                    removed_raw.iter().any(|r| !b.intersect(r).is_empty())
+                    (sh.fill.is_some() || sh.stroke.is_some()) && {
+                        let b = crate::merge::reach(sh, &e.transform);
+                        removed_raw.iter().any(|r| !b.intersect(r).is_empty())
+                    }
                 })
             })
             .map(|e| e.id)
