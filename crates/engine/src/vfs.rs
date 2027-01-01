@@ -885,8 +885,8 @@ mod tests {
     #[test]
     fn resolve_links_handles_long_relative_chains_directory_symlinks_and_missing_targets() {
         let dir = std::env::temp_dir().join(format!("anicraft-vfs-links-{}-{}", std::process::id(), random_suffix()));
-        let dir_a_name = "a".repeat(120);
-        let dir_b_name = "b".repeat(120);
+        let dir_a_name = "a".repeat(200);
+        let dir_b_name = "b".repeat(200);
         let dir_a = dir.join(&dir_a_name);
         let dir_b = dir.join(&dir_b_name);
         std::fs::create_dir_all(&dir_a).unwrap();
@@ -894,9 +894,9 @@ mod tests {
         let target = dir_a.join("walk.anicraft");
         std::fs::write(&target, b"old").unwrap();
 
-        // 36 relative hops across two 120-char folders (>4400 bytes if parent components are not resolved).
-        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l36.anicraft")).unwrap();
-        for n in (1..36).rev() {
+        // 24 relative hops across two 200-char folders (>4800 unnormalized bytes, within macOS MAXSYMLINKS=32).
+        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l24.anicraft")).unwrap();
+        for n in (1..24).rev() {
             let (from_dir, to_name) = if n % 2 == 1 { (&dir_a, &dir_b_name) } else { (&dir_b, &dir_a_name) };
             std::os::unix::fs::symlink(format!("../{to_name}/l{}.anicraft", n + 1), from_dir.join(format!("l{n}.anicraft"))).unwrap();
         }

@@ -439,7 +439,7 @@ fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Optio
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new_with_permissions(&tmp, json, existing_perms.as_ref())?;
-    if let Err(e) = publish(&tmp, path, existing_perms.as_ref(), expected) {
+    if let Err(e) = publish(&tmp, path, expected) {
         let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
@@ -461,10 +461,8 @@ fn read_only_refusal(path: &std::path::Path) -> Result<Option<std::fs::Permissio
 /// Puts the written `tmp` in place of `path`: keeps the replaced file's permissions as they are
 /// now, refuses if it has become read-only, checks that `path` is still `expected`, then renames.
 /// Any error leaves `path` as it was.
-fn publish(tmp: &std::path::Path, path: &std::path::Path, initial_perms: Option<&std::fs::Permissions>, expected: Option<&DiskState>) -> Result<(), EngineError> {
-    if let Some(perms) = read_only_refusal(path)?
-        && initial_perms != Some(&perms)
-    {
+fn publish(tmp: &std::path::Path, path: &std::path::Path, expected: Option<&DiskState>) -> Result<(), EngineError> {
+    if let Some(perms) = read_only_refusal(path)? {
         crate::vfs::set_permissions(tmp, perms)?;
     }
     if let Some(known) = expected {
@@ -689,8 +687,8 @@ mod tests {
     fn saving_through_a_long_relative_symlink_chain_preserves_links_permissions_and_dangling_targets() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("anicraft-save-1108-{}-{}", std::process::id(), crate::vfs::random_suffix()));
-        let dir_a_name = "a".repeat(120);
-        let dir_b_name = "b".repeat(120);
+        let dir_a_name = "a".repeat(200);
+        let dir_b_name = "b".repeat(200);
         let dir_a = dir.join(&dir_a_name);
         let dir_b = dir.join(&dir_b_name);
         std::fs::create_dir_all(&dir_a).unwrap();
@@ -699,8 +697,9 @@ mod tests {
         std::fs::write(&target, "old").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l36.anicraft")).unwrap();
-        for n in (1..36).rev() {
+        // 24 relative hops across two 200-char folders (>4800 unnormalized bytes, within macOS MAXSYMLINKS=32).
+        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l24.anicraft")).unwrap();
+        for n in (1..24).rev() {
             let (from_dir, to_name) = if n % 2 == 1 { (&dir_a, &dir_b_name) } else { (&dir_b, &dir_a_name) };
             std::os::unix::fs::symlink(format!("../{to_name}/l{}.anicraft", n + 1), from_dir.join(format!("l{n}.anicraft"))).unwrap();
         }
@@ -711,7 +710,7 @@ mod tests {
         let d = sample::demo();
         save(&d, &start).unwrap();
         assert!(start.symlink_metadata().unwrap().file_type().is_symlink());
-        assert!(dir_b.join("l36.anicraft").symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(dir_b.join("l24.anicraft").symlink_metadata().unwrap().file_type().is_symlink());
         assert_eq!(load(&target).unwrap(), d);
         assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
         let leftovers = std::fs::read_dir(&dir_a).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
@@ -760,6 +759,27 @@ mod tests {
         assert_eq!(std::fs::metadata(&nested_target).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(std::fs::read_to_string(&decoy).unwrap(), "wrong-decoy");
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_reapplies_special_permission_bits_cleared_by_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-special-bits-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = sample::demo();
+        for mode in [0o2770, 0o4770] {
+            let target = dir.join(format!("mode-{mode:o}.anicraft"));
+            std::fs::write(&target, "old").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            let before = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            #[cfg(target_os = "linux")]
+            assert_eq!(before, mode, "expected test filesystem to store mode {mode:#o}");
+            save(&d, &target).unwrap();
+            let after = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(after, before, "save dropped special mode bits for {mode:#o}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
